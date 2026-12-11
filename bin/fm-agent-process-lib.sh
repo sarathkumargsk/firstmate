@@ -21,6 +21,8 @@ _FM_AGENT_PROCESS_LIB_DIR=${BASH_SOURCE[0]%/*}
 . "${_FM_AGENT_PROCESS_LIB_DIR:-/}/fm-gemini-lib.sh"
 # shellcheck source=bin/fm-hermes-process-lib.sh
 . "${_FM_AGENT_PROCESS_LIB_DIR:-/}/fm-hermes-process-lib.sh"
+# shellcheck source=bin/fm-freehand-process-lib.sh
+. "${_FM_AGENT_PROCESS_LIB_DIR:-/}/fm-freehand-process-lib.sh"
 unset _FM_AGENT_PROCESS_LIB_DIR
 
 # fm_agent_process_classify_name: the single owner of the process-name
@@ -115,6 +117,10 @@ fm_agent_process_classify() {  # <name> <argv0> <args> [pid] -> agent|shell|othe
     by_argv0=$by_name
   fi
   if fm_hermes_process_matches "$args" "$pid"; then
+    printf 'agent'
+    return 0
+  fi
+  if fm_freehand_process_matches "$args" "$pid"; then
     printf 'agent'
     return 0
   fi

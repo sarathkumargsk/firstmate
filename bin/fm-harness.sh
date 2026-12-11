@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Detect the agent harness this process tree runs on.
-# Usage: fm-harness.sh                  print own harness: claude|codex|opencode|pi|pi-signed|grok|kimi|cursor|gemini|muse|rovo|omp|agy|devin|commandcode|polytoken|cortex|kiro|hermes|unknown
+# Usage: fm-harness.sh                  print own harness: claude|codex|opencode|pi|pi-signed|grok|kimi|cursor|gemini|muse|rovo|omp|agy|devin|commandcode|polytoken|cortex|kiro|hermes|freehand|unknown
 #        fm-harness.sh crew             print the effective CREWMATE harness
 #                                        (config/crew-harness; "default" resolves to own)
 #        fm-harness.sh secondmate [id]  print the harness the PRIMARY uses to launch
@@ -81,6 +81,8 @@ CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 . "$SCRIPT_DIR/fm-gemini-lib.sh"
 # shellcheck source=bin/fm-hermes-process-lib.sh
 . "${SCRIPT_DIR:-/}/fm-hermes-process-lib.sh"
+# shellcheck source=bin/fm-freehand-process-lib.sh
+. "${SCRIPT_DIR:-/}/fm-freehand-process-lib.sh"
 # shellcheck source=bin/fm-omp-process-lib.sh
 . "${SCRIPT_DIR:-/}/fm-omp-process-lib.sh"
 
@@ -90,6 +92,9 @@ CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 harness_marker() {
   if [ "${FM_HERMES_HARNESS:-}" = hermes ] && [ "$(harness_ancestry | awk '{print $2}')" = hermes ]; then
     echo hermes; return
+  fi
+  if [ -n "${FREEHAND_SESSION:-}" ] && [ "$(harness_ancestry | awk '{print $2}')" = freehand ]; then
+    echo freehand; return
   fi
   # Cursor is tested BEFORE claude, deliberately. cursor-agent does NOT clear an
   # inherited CLAUDECODE, so a cursor session started by hand from a claude
@@ -204,6 +209,10 @@ harness_process_verdict() {  # <pid>
   args=$(ps -o args= -p "$pid" 2>/dev/null) || args=
   if fm_hermes_process_matches "$args" "$pid"; then
     echo "comm hermes"
+    return
+  fi
+  if fm_freehand_process_matches "$args" "$pid"; then
+    echo "comm freehand"
     return
   fi
   # omp, compiled binary or bun package (bin/fm-omp-process-lib.sh owns both
@@ -451,7 +460,7 @@ supervision_primary_pin() {
   local pin=${FM_SUPERVISION_PRIMARY_HARNESS:-}
   [ "${FM_SUPERVISION_ACTOR:-}" = branch ] && [ -n "$pin" ] || return 0
   case "$pin" in
-    claude|codex|opencode|pi|pi-signed|grok|kimi|cursor|gemini|muse|rovo|omp|agy|devin|commandcode|polytoken|cortex|hermes)
+    claude|codex|opencode|pi|pi-signed|grok|kimi|cursor|gemini|muse|rovo|omp|agy|devin|commandcode|polytoken|cortex|hermes|freehand)
       printf '%s\n' "$pin"
       ;;
     *)

@@ -61,7 +61,7 @@
 #   fm-recovery      a documented recovery reset after relaunch
 # Classifier-only sources (never written into a record):
 #   endpoint-gone, herdr-native, rex-native, t3code-native, tern-native, grok-regex, rovo-regex, agy-regex, muse-session-log,
-#   cursor-transcript, missing, malformed, gen-mismatch, source-mismatch,
+#   cursor-transcript, freehand-journal, missing, malformed, gen-mismatch, source-mismatch,
 #   kimi-unverified, codex-unverified, capture-failed, no-target, launch-prompt
 #
 # Classification (fm_busy_classify): busy | idle | unknown | dead, always
@@ -86,7 +86,7 @@
 #      bound is unchanged.
 #   5. no record at all: a native busy verdict from herdr, rex, or tern is trusted as busy
 #      (generation state is sufficient for busy, not for idle), then the
-#      muse session-log and cursor transcript pull sources, then the
+#      muse session-log, cursor transcript, and freehand journal pull sources, then the
 #      Grok/Rovo/AGY temporary regex fallbacks classify a grok, rovo, or agy
 #      task from its rendered tail, then unknown missing
 #   6. malformed, stale, or untrusted records -> unknown, never a fallback
@@ -975,6 +975,88 @@ fm_busy_cursor_turn_state() {  # <transcript>
   '
 }
 
+fm_busy_freehand_binding_path() {  # <state-dir> <id>
+  printf '%s/%s.freehand-session' "$1" "$2"
+}
+
+fm_busy_freehand_binding_field() {  # <state-dir> <id> <key>
+  local path value
+  path=$(fm_busy_freehand_binding_path "$1" "$2")
+  [ -f "$path" ] || return 1
+  value=$(LC_ALL=C awk -F= -v k="$3" '$1 == k { sub(/^[^=]*=/, ""); print; exit }' "$path")
+  [ -n "$value" ] || return 1
+  printf '%s' "$value"
+}
+
+fm_busy_freehand_matching_sessions() {  # <sessions-root> <workspace-root>
+  local root=$1 want=$2 f
+  local files=()
+  command -v jq >/dev/null 2>&1 || return 1
+  [ -d "$root" ] || return 0
+  for f in "$root"/*/session.json; do
+    [ -f "$f" ] && files+=("$f")
+  done
+  [ "${#files[@]}" -gt 0 ] || return 0
+  LC_ALL=C jq -r --arg ws "$want" \
+    'select(type == "object" and .cwd == $ws and .interactive == true) | input_filename' \
+    "${files[@]}" 2>/dev/null | while IFS= read -r f; do
+      f=${f%/session.json}
+      printf '%s\n' "${f##*/}"
+    done
+}
+
+fm_busy_freehand_session() {  # <state-dir> <id>
+  local root workspace prior sid found='' count=0
+  root=$(fm_busy_freehand_binding_field "$1" "$2" sessions_root) || return 1
+  workspace=$(fm_busy_freehand_binding_field "$1" "$2" workspace_root) || return 1
+  prior=$(LC_ALL=C awk -F= '$1 == "prior_session" { sub(/^[^=]*=/, ""); print }' \
+    "$(fm_busy_freehand_binding_path "$1" "$2")" 2>/dev/null)
+  while IFS= read -r sid; do
+    [ -n "$sid" ] || continue
+    printf '%s\n' "$prior" | grep -Fqx "$sid" && continue
+    found="$root/$sid"
+    count=$((count + 1))
+  done <<EOF
+$(fm_busy_freehand_matching_sessions "$root" "$workspace")
+EOF
+  [ "$count" = 1 ] && [ -n "$found" ] || return 1
+  printf '%s' "$found"
+}
+
+fm_busy_freehand_turn_state() {  # <session-dir> -> busy|settled|none
+  local journal="$1/log/journal.jsonl" meta="$1/.state/meta.json" fold opened saved
+  command -v jq >/dev/null 2>&1 || return 1
+  [ -f "$journal" ] || { printf 'none'; return 0; }
+  fold=$(LC_ALL=C jq -Rrs '
+    split("\n") | .[:-1]
+    | map(try fromjson catch "malformed")
+    | if any(.[]; . == "malformed" or type != "object") then "malformed"
+      else
+        reduce .[] as $e ({open: null, closed: false};
+          if $e.kind == "user" and ($e.context_only // false) != true and ($e.ts | type) == "number"
+          then {open: $e.ts, closed: false}
+          elif ($e.kind == "interrupt" or $e.kind == "turn_end") and .open != null
+          then .closed = true
+          else . end)
+        | if .open == null then "none" elif .closed then "settled" else "open \(.open)" end
+      end' "$journal" 2>/dev/null) || return 1
+  case "$fold" in
+    none|settled) printf '%s' "$fold"; return 0 ;;
+    'open '*) opened=${fold#open } ;;
+    *) return 1 ;;
+  esac
+  [ -e "$meta" ] || { printf 'busy'; return 0; }
+  saved=$(LC_ALL=C jq -r --argjson opened "$opened" '
+    if type == "object" and (.status | type) == "string"
+       and (.t0 | type) == "number" and (.elapsed_s | type) == "number"
+    then (if .status != "running" and (.t0 + .elapsed_s) > $opened then "settled" else "busy" end)
+    else "malformed" end' "$meta" 2>/dev/null) || return 1
+  case "$saved" in
+    busy|settled) printf '%s' "$saved" ;;
+    *) return 1 ;;
+  esac
+}
+
 # fm_busy_grok_tail_busy: the Grok-only temporary rendered-tail fallback.
 # Consumes the tail on stdin; 0 when Grok's verified busy signature matches.
 # FM_BUSY_REGEX still globally overrides the signature, mirroring the
@@ -1171,6 +1253,18 @@ fm_busy_classify() {  # <backend> <target> <harness> <id> <state-dir> [tail40]
         busy) printf 'busy cursor-transcript' ;;
         settled) printf 'idle cursor-transcript' ;;
         *) printf 'unknown cursor-transcript' ;;
+      esac
+      return 0
+      ;;
+    freehand)
+      if ! log=$(fm_busy_freehand_session "$state" "$id"); then
+        printf 'unknown freehand-journal'
+        return 0
+      fi
+      case "$(fm_busy_freehand_turn_state "$log" 2>/dev/null)" in
+        busy) printf 'busy freehand-journal' ;;
+        settled) printf 'idle freehand-journal' ;;
+        *) printf 'unknown freehand-journal' ;;
       esac
       return 0
       ;;

@@ -260,7 +260,7 @@
 #   profile consultation. A --secondmate spawn is exempt and resolves the SECONDMATE
 #   harness (config/secondmate-harness -> config/crew-harness -> own), so the
 #   secondmate-vs-crewmate split is DURABLE across every respawn (recovery,
-#   /updatefirstmate, restart). A bare adapter name (claude|codex|opencode|pi|pi-signed|grok|kimi|cursor|gemini|muse|rovo|omp|agy|devin|commandcode|cortex|kiro)
+#   /updatefirstmate, restart). A bare adapter name (claude|codex|opencode|pi|pi-signed|grok|kimi|cursor|gemini|muse|rovo|omp|agy|devin|commandcode|cortex|kiro|freehand)
 #   overrides it for this spawn (either kind). A non-flag string containing
 #   whitespace is treated as a RAW launch command - the escape hatch for verifying
 #   new adapters. For pi and pi-signed, fm-spawn resolves the selected executable
@@ -301,6 +301,14 @@
 #   mapped. --effort maps low|medium|high|max; xhigh is omitted (cortex has
 #   no such level). A bad --model is not refused at launch: Cortex starts,
 #   then answers the first prompt with the account's available model ids.
+#   Freehand (freehand) is worker-only and tmux/herdr-only and requires jq. The
+#   worktree is pre-registered as trusted through Freehand's own settings writer
+#   (bin/fm-freehand-lib.sh) so its AGENTS.md loads and no trust dialog renders;
+#   a failed registration refuses the spawn. --model is checked against
+#   `freehand models`; --effort passes low|medium|high|xhigh|max. On Herdr the
+#   launch registers the pane as agent `freehand` before the TUI and releases it
+#   after exit (bin/fm-freehand-herdr.sh). state/<id>.freehand-session binds the
+#   busy pull source to the new session (bin/fm-busy-lib.sh); nothing is armed.
 #   For omp (Oh My Pi), fm-spawn resolves the `omp` executable from PATH once and
 #   refuses when it is absent. Every omp launch clears the foreign harness
 #   markers (omp publishes none of its own), sets the Firstmate-owned
@@ -971,6 +979,8 @@ fm_backlog_directory_present "$STATE" "state directory" || {
 . "$SCRIPT_DIR/fm-polytoken-lib.sh"
 # shellcheck source=bin/fm-cursor-lib.sh
 . "$SCRIPT_DIR/fm-cursor-lib.sh"
+# shellcheck source=bin/fm-freehand-lib.sh
+. "$SCRIPT_DIR/fm-freehand-lib.sh"
 # shellcheck source=bin/fm-pr-lib.sh
 . "$SCRIPT_DIR/fm-pr-lib.sh"
 # shellcheck source=bin/fm-branch-lib.sh
@@ -2715,7 +2725,7 @@ if [ "$RELAUNCH" -eq 1 ]; then
   }
 elif [ "$KIND" = secondmate ]; then
   case "${POS[1]:-}" in
-  '' | claude | codex | opencode | pi | pi-signed | grok | kimi | cursor | gemini | muse | rovo | omp | agy | devin | commandcode | polytoken | cortex | kiro | hermes)
+  '' | claude | codex | opencode | pi | pi-signed | grok | kimi | cursor | gemini | muse | rovo | omp | agy | devin | commandcode | polytoken | cortex | kiro | hermes | freehand)
     ARG3=${POS[1]:-}
     ;;
   *' '*)
@@ -3192,6 +3202,7 @@ launch_template() {
   # hook claims a pane as a claude session whenever that variable is set.
   cortex) printf '%s' 'env -u CLAUDECODE -u PI_CODING_AGENT -u GROK_AGENT -u FM_PI_HARNESS -u FM_OMP_HARNESS -u ATLASSIAN_AGENT_TYPE -u ROVODEV_CLI __CORTEXBIN__ --dangerously-allow-all-tool-calls --plugin-dir __CORTEXPLUGIN__ __MODELFLAG____EFFORTFLAG__-- "$(__OPINPUT__ encode launch-brief < __BRIEF__)"' ;;
   # Hermes's native interactive query starts a visible TUI, never one-shot.
+  freehand) printf '%s' '__FREEHANDREPORT__env -u CLAUDECODE -u PI_CODING_AGENT -u GROK_AGENT -u FM_PI_HARNESS -u FM_OMP_HARNESS -u ATLASSIAN_AGENT_TYPE -u ROVODEV_CLI -u CURSOR_AGENT -u CURSOR_INVOKED_AS -u GEMINI_CLI -u FM_HERMES_HARNESS -u FREEHAND_SESSION __FREEHANDBIN__ __MODELFLAG____EFFORTFLAG__"$(__OPINPUT__ encode launch-brief < __BRIEF__)"__FREEHANDRELEASE__' ;;
   hermes) printf '%s' 'env -u CLAUDECODE -u PI_CODING_AGENT -u GROK_AGENT -u FM_PI_HARNESS -u FM_OMP_HARNESS -u ATLASSIAN_AGENT_TYPE -u ROVODEV_CLI FM_HERMES_HARNESS=hermes HERMES_HOME=__HERMESHOME__ HERMES_MANAGED_DIR=__HERMESHOOKS__ __HERMESBIN__ __HERMESPROFILE__chat --tui --yolo --accept-hooks -q "$(__OPINPUT__ encode launch-brief < __BRIEF__)"' ;;
   # Kimi Code rejects a positional prompt, so it launches bare and receives
   # only an absolute brief pointer after the TUI readiness gate below.
@@ -3349,7 +3360,7 @@ fi
 # kiro has none either: this task verified only crewmate-side launch, busy state,
 # interrupt, exit, and resume on the V2 engine, and docs/supervision-protocols/
 # carries no kiro wake protocol (kiro-cli 2.21.4).
-if [ "$KIND" = secondmate ] && { [ "$HARNESS" = muse ] || [ "$HARNESS" = gemini ] || [ "$HARNESS" = devin ] || [ "$HARNESS" = commandcode ] || [ "$HARNESS" = polytoken ] || [ "$HARNESS" = cortex ] || [ "$HARNESS" = kiro ] || [ "$HARNESS" = hermes ]; }; then
+if [ "$KIND" = secondmate ] && { [ "$HARNESS" = muse ] || [ "$HARNESS" = gemini ] || [ "$HARNESS" = devin ] || [ "$HARNESS" = commandcode ] || [ "$HARNESS" = polytoken ] || [ "$HARNESS" = cortex ] || [ "$HARNESS" = kiro ] || [ "$HARNESS" = hermes ] || [ "$HARNESS" = freehand ]; }; then
   echo "error: $HARNESS is a verified crewmate/scout adapter only and cannot run a secondmate; it has no primary supervision protocol. Select a harness verified for secondmates." >&2
   exit 1
 fi
@@ -3376,6 +3387,11 @@ fi
 # composer would never read empty and steering would stall.
 if [ "$HARNESS" = cortex ] && [ "$BACKEND" != tmux ] && [ "$BACKEND" != herdr ]; then
   echo "error: cortex is verified on the tmux and herdr backends only; backend=$BACKEND cannot prove its composer empty. Select backend tmux or herdr." >&2
+  exit 1
+fi
+
+if [ "$HARNESS" = freehand ] && [ "$BACKEND" != tmux ] && [ "$BACKEND" != herdr ]; then
+  echo "error: freehand is verified on the tmux and herdr backends only; backend=$BACKEND is unsupported. Select backend tmux or herdr." >&2
   exit 1
 fi
 
@@ -3431,6 +3447,16 @@ commandcode)
 cortex)
   CORTEX_BIN=$(command -v cortex) || {
     echo "error: cortex executable not found on PATH" >&2
+    exit 1
+  }
+  ;;
+freehand)
+  FREEHAND_BIN=$(command -v freehand) || {
+    echo "error: freehand executable not found on PATH" >&2
+    exit 1
+  }
+  command -v jq >/dev/null 2>&1 || {
+    echo "error: freehand workers need jq to read their session journal; install jq" >&2
     exit 1
   }
   ;;
@@ -3560,6 +3586,9 @@ if [ "$HARNESS" = polytoken ] && [ "$RAW_LAUNCH" -eq 0 ]; then
   POLYTOKEN_MODEL_REF=$(fm_polytoken_launch_ref "$POLYTOKEN_BIN" "$MODEL" "$EFFORT") || exit 1
 elif [ "$HARNESS" = polytoken ]; then
   POLYTOKEN_MODEL_REF=$(fm_polytoken_model_ref "$POLYTOKEN_BIN" "$MODEL" "$EFFORT") || exit 1
+fi
+if [ "$HARNESS" = freehand ]; then
+  fm_freehand_model_validate "$FREEHAND_BIN" "$MODEL" || exit 1
 fi
 if [ "$HARNESS" = kiro ]; then
   kiro_model_validate "$KIRO_BIN" "$MODEL" || exit 1
@@ -3795,7 +3824,7 @@ model_flag_for_harness() {
     [ "$oc_major" = 1 ] || return 0
     printf -- '--model %s ' "$(shell_quote "$model")"
     ;;
-  claude | codex | pi | pi-signed | grok | kimi | cursor | gemini | muse | rovo | omp | agy | devin | commandcode | cortex | kiro)
+  claude | codex | pi | pi-signed | grok | kimi | cursor | gemini | muse | rovo | omp | agy | devin | commandcode | cortex | kiro | freehand)
     printf -- '--model %s ' "$(shell_quote "$model")"
     ;;
   # polytoken encodes reasoning effort inside the model reference, so the
@@ -3853,6 +3882,11 @@ effort_flag_for_harness() {
     # omitted rather than passed as known-bad values (record-and-omit).
     case "$effort" in
     low | medium | high) printf -- '--effort %s ' "$(shell_quote "$effort")" ;;
+    esac
+    ;;
+  freehand)
+    case "$effort" in
+    low | medium | high | xhigh | max) printf -- '--effort %s ' "$(shell_quote "$effort")" ;;
     esac
     ;;
   kiro)
@@ -6289,6 +6323,12 @@ agy)
     echo "warning: could not pre-register agy workspace trust for $WT; the launch will answer the folder-trust dialog in window $T instead" >&2
   fi
   ;;
+freehand)
+  if [ "$RAW_LAUNCH" -eq 0 ] && ! fm_freehand_trust "$FREEHAND_BIN" "$WT"; then
+    echo "error: could not pre-register Freehand folder trust for $WT; refusing to launch a freehand worker that would stop on the trust dialog; $(spawn_endpoint_hint)" >&2
+    exit 1
+  fi
+  ;;
 esac
 
 # Per-task temp root: /tmp/fm-<id>/ with Go's build temp nested at gotmp/. Go won't
@@ -7189,6 +7229,19 @@ $(fm_busy_muse_matching_logs "$MUSE_SESSIONS_ROOT" "$WT" || true)
 EOF
     } >"$STATE/$ID.muse-session"
     ;;
+  freehand)
+    FREEHAND_SESSIONS_ROOT="${FREEHAND_HOME:-$HOME/.freehand}/sessions"
+    FREEHAND_WORKSPACE=$(cd "$WT" && pwd -P)
+    {
+      printf 'sessions_root=%s\n' "$FREEHAND_SESSIONS_ROOT"
+      printf 'workspace_root=%s\n' "$FREEHAND_WORKSPACE"
+      while IFS= read -r FREEHAND_PRIOR_SESSION; do
+        [ -n "$FREEHAND_PRIOR_SESSION" ] && printf 'prior_session=%s\n' "$FREEHAND_PRIOR_SESSION"
+      done <<EOF
+$(fm_busy_freehand_matching_sessions "$FREEHAND_SESSIONS_ROOT" "$FREEHAND_WORKSPACE" || true)
+EOF
+    } >"$STATE/$ID.freehand-session"
+    ;;
   cursor*)
     # Cursor's turn lifecycle is neither a hook nor a launch flag: it writes
     # its own durable per-conversation transcript and brackets every turn
@@ -7659,6 +7712,17 @@ hermes)
   LAUNCH=${LAUNCH//__HERMESHOME__/"$(shell_quote "$HERMES_PROFILE_HOME")"}
   LAUNCH=${LAUNCH//__HERMESPROFILE__/$HERMES_PROFILE_FLAG}
   LAUNCH=${LAUNCH//__HERMESHOOKS__/"$(shell_quote "$STATE_REAL/$ID.hermes-hooks")"}
+  ;;
+freehand)
+  LAUNCH=${LAUNCH//__FREEHANDBIN__/"$(shell_quote "$FREEHAND_BIN")"}
+  FREEHANDREPORT=
+  FREEHANDRELEASE=
+  if [ "$BACKEND" = herdr ]; then
+    FREEHANDREPORT="$(shell_quote "$FM_ROOT/bin/fm-freehand-herdr.sh") report; "
+    FREEHANDRELEASE="; $(shell_quote "$FM_ROOT/bin/fm-freehand-herdr.sh") release"
+  fi
+  LAUNCH=${LAUNCH//__FREEHANDREPORT__/$FREEHANDREPORT}
+  LAUNCH=${LAUNCH//__FREEHANDRELEASE__/$FREEHANDRELEASE}
   ;;
 cortex)
   LAUNCH=${LAUNCH//__CORTEXBIN__/"$(shell_quote "$CORTEX_BIN")"}

@@ -913,6 +913,7 @@ Those paths still refuse an unreadable pane.
 A `stale-agent` pane is reused by recovery, never closed as a husk, because the shell it holds may be a nested worktree shell.
 
 Native registration still identifies Pi by name where tmux would see a generic interpreter.
+Herdr 0.9.5 has no Freehand detection, so a Freehand launch registers its own pane as agent `freehand` in a constant `idle` state before the TUI starts and releases it after exit (`bin/fm-freehand-herdr.sh`); the registration only proves liveness and never claims work, since the Freehand journal owns busy state and an `idle` baseline leaves submit confirmation to the composer verdict.
 The process-level proof only decides whether that registration is backed by a running process.
 `tests/fm-backend-herdr-agent-exit-shell-e2e.test.sh` pins the live-Pi versus leftover-shell distinction.
 [`verification/runtime-backends.md`](verification/runtime-backends.md#agent-lifecycle-control) owns the versioned evidence.
